@@ -1,12 +1,14 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from core.access import allow
 from core.db import transaction
+from core.errors import DomainError
 from core.jobs import enqueue
 from domain.checks import DryFitForm, check, read_check
 from domain.conditioning import Climate
 from domain.fits import BoardExchange, FitForm, case, history, open_case, replace, slot
 from domain.projections import current_forecast
+from domain.regime import for_frame
 from domain.signoffs import SignatureForm, sign
 
 router = APIRouter(prefix="/fits", tags=["Empty-frame trials"])
@@ -22,6 +24,15 @@ def start_trial(form: FitForm, user=Depends(allow("operator"))):
 def trial_history(ref: str, _user=Depends(allow())):
     with transaction() as conn:
         return history(conn, ref)
+
+
+@router.get("/{ref}/regime")
+def trial_regime(ref: str, proposal: str | None = Query(default=None), _user=Depends(allow())):
+    with transaction() as conn:
+        row = for_frame(conn, ref, proposal)
+        if row is None:
+            raise DomainError(404, "This frame has no conditioning-regime proposal")
+        return row
 
 
 @router.post("/{ref}/forecast", status_code=202)

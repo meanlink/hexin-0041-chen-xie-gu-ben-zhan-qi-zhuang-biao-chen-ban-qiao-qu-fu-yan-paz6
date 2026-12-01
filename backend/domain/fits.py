@@ -64,6 +64,8 @@ def open_case(conn, form, actor):
 
 
 def replace(conn, ref, substitute, actor):
+    from domain.regime import revoke_open_for_frame
+
     current = case(conn, ref, lock=True)
     previous = slot(conn, ref)
     if previous["state"] != "swap_needed":
@@ -73,6 +75,8 @@ def replace(conn, ref, substitute, actor):
     ).fetchone():
         raise DomainError(409, "An exchanged board cannot return to the same frame trial")
     compatible(conn, frame(conn, current["frame_code"]), substitute.board_code)
+    # Only an exchange that actually settles revokes a pending row proposal.
+    revoke_open_for_frame(conn, ref, "A board exchange settled before the regime change")
     conn.execute("UPDATE fit_boards SET active=false WHERE id=%s", (previous["id"],))
     return assign(conn, ref, substitute.board_code, previous["turn_no"] + 1, actor)
 
@@ -80,11 +84,29 @@ def replace(conn, ref, substitute, actor):
 def history(conn, ref):
     item = case(conn, ref)
     item["turns"] = conn.execute(
-        """SELECT b.*,c.outcome,c.maximum_lift_mm,c.maximum_edge_spread_mm
-           FROM fit_boards b LEFT JOIN empty_frame_checks c ON c.slot_id=b.id
+        """SELECT b.id,b.board_code,b.turn_no,b.assigned_by,b.active,b.state,b.forecast_generation,
+                  c.generation AS check_generation,c.outcome,c.maximum_lift_mm,c.maximum_edge_spread_mm
+           FROM fit_boards b LEFT JOIN empty_frame_checks c
+             ON c.slot_id=b.id AND c.generation=b.forecast_generation
            WHERE b.fit_ref=%s ORDER BY b.turn_no""", (ref,),
+    ).fetchall()
+    item["checks"] = conn.execute(
+        """SELECT c.slot_id,c.generation,c.outcome,c.maximum_lift_mm,c.maximum_edge_spread_mm
+           FROM empty_frame_checks c JOIN fit_boards b ON b.id=c.slot_id
+           WHERE b.fit_ref=%s ORDER BY c.slot_id,c.generation""", (ref,),
+    ).fetchall()
+    item["forecasts"] = conn.execute(
+        """SELECT f.slot_id,f.generation,f.humidity_pct,f.dwell_hours,f.posterior_sigma_mm
+           FROM fit_forecasts f JOIN fit_boards b ON b.id=f.slot_id
+           WHERE b.fit_ref=%s ORDER BY f.slot_id,f.generation""", (ref,),
     ).fetchall()
     item["signature"] = conn.execute(
         "SELECT * FROM exhibit_mount_signatures WHERE fit_ref=%s", (ref,),
     ).fetchone()
+    item["proposals"] = conn.execute(
+        """SELECT p.ref,p.row_code,p.status,p.reason,p.humidity_pct,p.dwell_hours,
+                  f.turn_no,f.board_code,f.outcome AS frame_outcome,f.generation
+           FROM regime_proposals p JOIN regime_proposal_frames f ON f.proposal_id=p.id
+           WHERE f.fit_ref=%s ORDER BY p.id""", (ref,),
+    ).fetchall()
     return item

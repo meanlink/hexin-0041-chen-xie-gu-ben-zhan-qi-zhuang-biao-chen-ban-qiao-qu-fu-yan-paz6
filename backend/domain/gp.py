@@ -10,6 +10,13 @@ from domain.conditioning import CORNERS
 NOISE_MM = 0.04
 UPPER_Z = 1.645
 
+EDGE_PAIRS = (
+    ("north", "NW", "NE"),
+    ("east", "NE", "SE"),
+    ("south", "SW", "SE"),
+    ("west", "NW", "SW"),
+)
+
 
 @dataclass(frozen=True)
 class CornerFit:
@@ -18,6 +25,20 @@ class CornerFit:
 
     def bounds(self):
         return [mean + UPPER_Z * self.sigma_mm for mean in self.means]
+
+    def edge_bounds(self):
+        """One-sided upper bounds on the absolute height gap across each edge.
+
+        The four corners are independent processes with the same design, so the
+        posterior difference of two adjacent corners has variance 2 * sigma^2.
+        """
+        index = {corner: position for position, corner in enumerate(CORNERS)}
+        gaps = []
+        for edge, first, second in EDGE_PAIRS:
+            gap = abs(self.means[index[first]] - self.means[index[second]])
+            upper = gap + UPPER_Z * sqrt(2) * self.sigma_mm
+            gaps.append((edge, gap, upper))
+        return gaps
 
 
 def scaled(humidity, dwell):

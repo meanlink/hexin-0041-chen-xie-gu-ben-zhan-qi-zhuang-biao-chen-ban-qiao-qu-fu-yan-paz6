@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 from core.db import transaction
 from core.errors import DomainError
 from core.readiness import heartbeat
-from domain.tasks import run
+from domain.tasks import mark_failed, run
 
 log = logging.getLogger(__name__)
 stop = threading.Event()
@@ -44,12 +44,14 @@ def perform_one() -> bool:
                 "UPDATE jobs SET status='failed', error=%s, completed_at=now() WHERE id=%s",
                 (exc.detail, job["id"]),
             )
+            mark_failed(conn, job, exc.detail)
         except Exception:
             log.exception("Job %s failed", job["id"])
             conn.execute(
                 "UPDATE jobs SET status='failed', error='Internal calculation error', completed_at=now() WHERE id=%s",
                 (job["id"],),
             )
+            mark_failed(conn, job, "Internal calculation error")
         return True
 
 

@@ -32,6 +32,29 @@ curl -fsS http://127.0.0.1:18470/openapi.json
 6. 09:40，值班员再排预测并录备用板新读数 0.31、0.34、0.35、0.39 mm。新板通过空框观察。
 7. 10:00，管理员向 `POST /fits/{ref}/sign` 提交本轮 `slot_id`。初版 ID 或操作员签字都会拒绝。交接员从 `GET /fits/{ref}` 复核两次测试。
 
+## 整排换档提案
+
+一排未签空框可以一起换恒湿档。提案受理时锁定各框当前衬板、本轮号与恒湿读数（同一档位可整排共用，也可逐框给出）。四角翘起与相邻两角高差的 95% 单侧上界由后台 worker 异步计算：
+
+1. `POST /regimes`（operator）填写 `ref`（可省略，自动取 `REG-0001`）、`row_code`、`humidity_pct`、`dwell_hours` 与 `frames`（试装 `ref` 列表；也可逐框带读数），受理即冻结快照并排队。返回含 `job`，用 `GET /jobs/{id}` 跟进。
+2. `GET /regimes/{ref}` 或 `GET /regimes` 查看裁决：`accepted`（整排启用新预测生成）、`rejected`（某框越限或落在实测范围外，整排留原档）、`revoked`（已有框先签或先换板）、`failed`（计算失败，可用 `POST /regimes/{ref}/retry` 按原快照重试）。
+3. 试装接口也能查裁决：`GET /fits/{ref}/regime`（可加 `?proposal=REG-...` 指定提案），返回该框在提案中的四角/四边上界与结果。
+4. 预测期间照常试装。同一框若先完成签审或先换板，相关提案撤销；两者同时提交时以先落定者为准。
+5. 只有整排达标才写入下一轮预测生成（`fit_boards.forecast_generation`）：各框进入 `awaiting_check`，需按新档位重新空框复验才能签审。旧实测与旧预测按各自生成保留留档，签审回执也记录所用生成，旧实测不能签新档。
+6. 计算失败只把提案置为 `failed`，不换档、不增生成；`retry` 复用受理时的读数快照，不重新读板。
+
+典型调用：
+
+```sh
+TOKEN=$(curl -fsS -X POST http://127.0.0.1:18470/auth/login -H 'content-type: application/json' \
+  -d '{"username":"operator","password":"operator-hexin-demo"}' | jq -r .access_token)
+curl -fsS -X POST http://127.0.0.1:18470/regimes -H "authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"row_code":"W-ROW-1","humidity_pct":"55","dwell_hours":"18","frames":["FIT-0001","FIT-0002"]}'
+curl -fsS http://127.0.0.1:18470/regimes/REG-0001 -H "authorization: Bearer $TOKEN"
+curl -fsS "http://127.0.0.1:18470/fits/FIT-0001/regime?proposal=REG-0001" -H "authorization: Bearer $TOKEN"
+```
+
 ## 拟合口径
 
-以湿度除以 12、小时数加一取对数后除以 0.7 作为二维特征。四个角独立估计，共用平方指数核和 0.04 mm 的观测噪声，以 Cholesky 分解计算后验均值和标准差。输出后验单侧 95% 上界，拟合至少六条读数，覆盖三种湿度和两种停留时长，目标落在已测范围内。模型冻结于本轮并保存输入摘要。空框判定以实际模拟读数计算四角最大值及四条边两端差值，突破限值就换板。
+以湿度除以 12、小时数加一取对数后除以 0.7 作为二维特征。四个角独立估计，共用平方指数核和 0.04 mm 的观测噪声，以 Cholesky 分解计算后验均值和标准差。输出后验单侧 95% 上界，拟合至少六条读数，覆盖三种湿度和两种停留时长，目标落在已测范围内。模型冻结于本轮并保存输入摘要。空框判定以实际模拟读数计算四角最大值及四条边两端差值，突破限值就换板。同核下的相邻两角高差后验方差为两倍单角方差，其 95% 上界按 `|估计差| + 1.645 × √2 × σ` 计。
